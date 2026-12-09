@@ -4739,7 +4739,7 @@ impl Disktree {
         };
         let mut crumbs = self.crumbs.clone();
         flat.push(&crumbs, 0);
-        self.push_flat(&mut crumbs, &root.children, 1, &mut flat);
+        self.push_flat(&mut crumbs, root, 1, &mut flat);
         flat
     }
 
@@ -4754,21 +4754,21 @@ impl Disktree {
     fn push_flat(
         &self,
         parent: &mut Vec<usize>,
-        children: &[Node],
+        node: Node<'_>,
         depth: u32,
         flat: &mut FlatRows,
     ) {
-        for (index, child) in children.iter().enumerate() {
+        for (index, child) in node.children().enumerate() {
             if flat.len() >= LIST_ROW_LIMIT {
                 return;
             }
             parent.push(index);
             // An applied filter leaves a non-match out, and everything under
             // it with it, as `layout_filtered` does for the mosaic.
-            if !self.filter_applied || self.keep_of(parent).is_some() {
+            if !self.find.is_applied() || self.keep_of(parent).is_some() {
                 flat.push(parent, depth);
                 if self.is_expanded(parent) {
-                    self.push_flat(parent, &child.children, depth + 1, flat);
+                    self.push_flat(parent, child, depth + 1, flat);
                 }
             }
             parent.pop();
@@ -4778,7 +4778,7 @@ impl Disktree {
     /// How the find text stands at `crumbs`: `None` means out. The one place
     /// that is decided, so a row and the tile over it cannot disagree.
     fn keep_of(&self, crumbs: &[usize]) -> Option<Keep> {
-        self.matches.as_deref()?.keep(crumbs)
+        self.find.matches()?.keep(crumbs)
     }
 
     /// The rows for `range`, built in one pass, each with the index it is on.
@@ -4801,8 +4801,8 @@ impl Disktree {
         let flat = self.flat_rows();
         let end = range.end.min(flat.len());
         let start = range.start.min(end);
-        let total = self.current().map_or(0, |node| node.bytes);
-        let marked = self.marked_crumbs();
+        let total = self.current().map_or(0, Node::bytes);
+        let marked = self.list_marked_crumbs();
         (start..end)
             .filter_map(|index| {
                 let row = self.list_row_of(&flat, index, total, &marked)?;
@@ -4885,11 +4885,11 @@ impl Disktree {
         let mut open = vec![base.clone()];
         // The head's children sit one level down, so opening them is the first
         // level; anything deeper is the walk's business.
-        for (index, child) in root.children.iter().enumerate() {
+        for (index, child) in root.children().enumerate() {
             if depth < 2 {
                 break;
             }
-            if !child.is_dir() || child.children.is_empty() {
+            if !child.is_dir() || !child.has_children() {
                 continue;
             }
             let mut crumbs = base.clone();
@@ -4908,15 +4908,15 @@ impl Disktree {
     /// the tree it walks is passed in whole.
     fn expand_walk(
         parent: &[usize],
-        node: &Node,
+        node: Node<'_>,
         levels: u32,
         open: &mut Vec<Vec<usize>>,
     ) {
         if levels == 0 || !node.is_dir() {
             return;
         }
-        for (index, child) in node.children.iter().enumerate() {
-            if !child.is_dir() || child.children.is_empty() {
+        for (index, child) in node.children().enumerate() {
+            if !child.is_dir() || !child.has_children() {
                 continue;
             }
             let mut crumbs = parent.to_vec();
@@ -4929,7 +4929,7 @@ impl Disktree {
     /// The marked paths as crumbs, so a row can ask "is this marked?" without
     /// building its path first. The marks are few and the rows are many, and
     /// `prepare` resolves them the same way for the mosaic's tiles.
-    fn marked_crumbs(&self) -> FxHashSet<Vec<usize>> {
+    fn list_marked_crumbs(&self) -> FxHashSet<Vec<usize>> {
         self.marks
             .items()
             .iter()
@@ -4942,7 +4942,7 @@ impl Disktree {
     fn list_row(
         &self,
         crumbs: Vec<usize>,
-        node: &Node,
+        node: Node<'_>,
         total: u64,
         depth: u32,
         is_current: bool,
@@ -4958,14 +4958,14 @@ impl Disktree {
         let hovered = self.hovered.as_deref() == Some(crumbs.as_slice());
         let expanded = !is_current && self.is_expanded(&crumbs);
         let age_bucket = (self.color_mode == ColorMode::Age
-            && node.modified > 0)
+            && node.modified() > 0)
             .then(|| {
-                let days = (self.scanned_at - node.modified) / 86_400;
+                let days = (self.scanned_at - node.modified()) / 86_400;
                 crate::palette::age_bucket(days)
             });
         // The same verdict the mosaic gives the tile here, so the two views
         // cannot disagree about what the find text matches.
-        let filtered = match self.matches.as_deref().map(|m| m.keep(&crumbs)) {
+        let filtered = match self.find.matches().map(|m| m.keep(&crumbs)) {
             None | Some(Some(Keep::Whole)) => Filtered::Shown,
             Some(Some(Keep::Partial { .. })) => Filtered::Holds,
             Some(None) => Filtered::Out,
@@ -4977,25 +4977,25 @@ impl Disktree {
             name: if is_current {
                 self.current_label()
             } else {
-                node.name.to_string()
+                node.name().to_string()
             },
             is_dir: node.is_dir(),
             is_current,
-            has_children: node.is_dir() && !node.children.is_empty(),
+            has_children: node.is_dir() && node.has_children(),
             marked: is_marked,
             covered,
             selected,
             hovered,
-            unreadable: node.read_error,
-            reclaimable: node.reclaim.is_some(),
+            unreadable: node.read_error(),
+            reclaimable: node.reclaim().is_some(),
             filtered,
-            bytes: node.bytes,
-            files: node.files,
-            dirs: u64::from(node.dirs),
-            modified: node.modified,
-            category: node.category,
+            bytes: node.bytes(),
+            files: node.files(),
+            dirs: u64::from(node.dirs()),
+            modified: node.modified(),
+            category: node.category(),
             age_bucket,
-            share: share_of(node.bytes, total),
+            share: share_of(node.bytes(), total),
         }
     }
 
@@ -5011,7 +5011,7 @@ impl Disktree {
                     .display()
                     .to_string()
             } else {
-                node.name.to_string()
+                node.name().to_string()
             }
         })
     }
@@ -5062,7 +5062,7 @@ impl Disktree {
         };
         let enterable = self
             .node_at(&selected)
-            .is_some_and(|node| node.is_dir() && !node.children.is_empty());
+            .is_some_and(|node| node.is_dir() && node.has_children());
         if !enterable {
             // A file, or an empty directory: nothing to open, so go in and let
             // the mosaic's own rule decide where that lands.

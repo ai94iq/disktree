@@ -1196,7 +1196,7 @@ fn the_list_arrows_step_rows_open_and_close(cx: &mut TestAppContext) {
         app.selected
             .as_ref()
             .and_then(|crumbs| app.node_at(crumbs))
-            .map(|node| node.name.to_string())
+            .map(|node| node.name().to_string())
     });
     assert!(first.is_some(), "down selected a row");
     press(cx, "up");
@@ -1204,7 +1204,7 @@ fn the_list_arrows_step_rows_open_and_close(cx: &mut TestAppContext) {
         app.selected
             .as_ref()
             .and_then(|crumbs| app.node_at(crumbs))
-            .map(|node| node.name.to_string())
+            .map(|node| node.name().to_string())
     });
     assert_ne!(above, first, "up moved the selection");
 
